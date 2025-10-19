@@ -1,0 +1,604 @@
+substitutions:
+  name: ant-bms
+  device_description: "Monitor and control a ANT via UART"
+  external_components_source: github://syssi/esphome-ant-bms@main
+  rx_timeout: 50ms
+  tx_pin: GPIO16
+  rx_pin: GPIO17
+  password: "12345678"
+
+esphome:
+  name: ups-01
+  platformio_options:
+    build_flags: 
+      - -DCONFIG_ARDUINO_LOOP_STACK_SIZE=32768
+
+esp32:
+  board: nodemcu-32s
+  framework:
+    #type: esp-idf
+    type: arduino
+
+# Enable logging
+logger:
+  level: DEBUG
+# Enable Home Assistant API
+###debug add
+
+globals:
+  - id: JustStarted
+    type: int
+    restore_value: no
+    initial_value: '1'
+
+  - id: LastChargeTime
+    type: time_t
+    restore_value: no
+    initial_value: '0'
+
+api:
+  password: "no"
+  reboot_timeout: 0s
+  #https://community.home-assistant.io/t/esphome-device-kept-shutting-off-yesterday-after-15m-with-reboot-timeout-set/610164
+
+  
+ota:
+ - platform: esphome
+   password: "no"
+
+external_components:
+  source: ${external_components_source}
+  refresh: 0s 
+
+wifi:
+  ssid: "WiFiNet"
+  password: "MegaPassword"
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "Ups-01 Fallback Hotspot"
+    password: "N1gS9hnYYH7d"
+
+#https://esphome.io/components/captive_portal.html
+captive_portal:
+
+web_server:
+  port: 80
+  version: 3
+#  auth:
+#    username: !secret esp_wsrv_usr
+#    password: !secret esp_wsrv_pswd
+    
+
+#sensor:
+#  - platform: ina219
+#    address: 0x40
+#    shunt_resistance: 0.1 ohm
+#    current:
+#      name: "INA219 Current"
+#    power:
+#      name: "INA219 Power"
+#    bus_voltage:
+#      name: "INA219 Bus Voltage"
+#    shunt_voltage:
+#      name: "INA219 Shunt Voltage"
+#    max_voltage: 19.0V
+#    max_current: 3.2A
+#    update_interval: 1s    
+
+## device class: voltage
+
+one_wire:
+  - platform: gpio
+    pin: GPIO25
+
+
+output:
+  - platform: ledc
+    pin: GPIO32
+    frequency: 50Hz
+    id: UPS_Fan_GPIO
+    
+  - platform: ledc
+    pin: GPIO33
+    frequency: 50Hz
+    id: AirflowInOut_GPIO
+
+  #- platform: ledc
+  #  pin: GPIO25
+  #  frequency: 50Hz
+  #  id: Charger_Fan_GPIO
+    
+  #- platform: ledc
+  # pin: GPIO26
+  #  frequency: 50Hz
+  #  id: Reserved_Fan_GPIO
+
+fan:
+  - platform: speed
+    output: UPS_Fan_GPIO
+    name: "Fan UPS"
+    id: UPSFan
+    restore_mode: RESTORE_DEFAULT_ON
+    speed_count: 100
+    
+  - platform: speed
+    output: AirflowInOut_GPIO
+    name: "Fan box in-out"
+    id: AirflowInOutFan
+    restore_mode: RESTORE_DEFAULT_ON
+    speed_count: 100
+    
+  #- platform: speed
+  # output: Charger_Fan_GPIO
+  #  name: "Charger Fan"
+  #  id: ChargerFan
+  #  restore_mode: RESTORE_DEFAULT_ON
+  #  speed_count: 100
+    
+  #- platform: speed
+  #  output: Reserved_Fan_GPIO
+  #  name: "Reserved Fan"
+  #  id: ReservedFan
+  #  restore_mode: RESTORE_DEFAULT_ON
+  #  speed_count: 100
+
+number:
+  - platform: template
+    name: "Cut load if min cell V less"
+    optimistic: true
+    id: TurnOffVoltage
+    min_value: 2.41
+    max_value: 3.65
+    step: 0.01
+    initial_value: 3.01
+    restore_value: true
+    device_class: voltage
+
+  - platform: template
+    name: "Stop charge V cell"
+    optimistic: true
+    id: StopChargeVoltage
+    min_value: 3.2
+    max_value: 3.65
+    step: 0.01
+    initial_value: 3.48
+    restore_value: true
+    device_class: voltage
+
+  - platform: template
+    name: "Start charge if SoC lower"
+    optimistic: true
+    id: StartChargeStateOfCharge
+    min_value: -10
+    max_value: 99
+    step: 1
+    initial_value: 60
+    restore_value: true
+    device_class: voltage
+
+  - platform: template
+    name: "Stop charge if SoC more"
+    optimistic: true
+    id: StopChargeStateOfCharge
+    min_value: 1
+    max_value: 110
+    step: 1
+    initial_value: 60
+    restore_value: true
+    device_class: voltage
+    
+  - platform: template
+    name: "Charge Hysteresis (seconds)"
+    optimistic: true
+    id: ChargeHysteresis
+    min_value: 0
+    max_value: 3600
+    step: 10
+    initial_value: 600
+    restore_value: true
+    
+  - platform: template
+    name: "Charge In Fan"
+    optimistic: true
+    id: ChargeInFan
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 6
+    restore_value: true
+    
+  - platform: template
+    name: "Charge Out Fan"
+    optimistic: true
+    id: ChargeOutFan
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 3
+    restore_value: true
+    
+#
+
+  - platform: template
+    name: "ShutDownTemp"
+    optimistic: true
+    id: ShutDownTemp
+    min_value: 50
+    max_value: 110
+    step: 1
+    initial_value: 80
+    restore_value: true
+    device_class: temperature
+
+  - platform: template
+    name: "T <= 34 AND Load <= 50W in fan"
+    optimistic: true
+    id: RPM_Min
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 12
+    restore_value: true
+    
+  - platform: template
+    name: "T <= 34 AND Load <= 50W out fan"
+    optimistic: true
+    id: RPM_Min_out_fan
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 3
+    restore_value: true
+
+  - platform: template
+    name: "T <= 34 AND Load <= 99W in fan"
+    optimistic: true
+    id: RPM_Mid
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 30
+    restore_value: true
+    
+  - platform: template
+    name: "T <= 34 AND Load <= 99W out fan"
+    optimistic: true
+    id: RPM_Mid_out_fan
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 6
+    restore_value: true
+
+  - platform: template
+    name: "T >= 35*C or Load >= 100W in fan"
+    optimistic: true
+    id: RPM_Max
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 70
+    restore_value: true
+    
+  - platform: template
+    name: "T >= 35*C or Load >= 100W out fan"
+    optimistic: true
+    id: RPM_Max_out_fan
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 12
+    restore_value: true
+
+  - platform: template
+    name: "T >= 40*C or Load >= 150W in fan"
+    optimistic: true
+    id: RPM_MadMax
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 100
+    restore_value: true
+    
+  - platform: template
+    name: "T >= 40*C or Load >= 150W out fan"
+    optimistic: true
+    id: RPM_MadMax_out_fan
+    min_value: 1
+    max_value: 100
+    step: 1
+    initial_value: 20
+    restore_value: true
+
+#WARNING GPIO5 is a strapping PIN and should only be used for I/O with care.
+#Attaching external pullup/down resistors to strapping pins can cause unexpected failures.
+#ee https://esphome.io/guides/faq.html#why-am-i-getting-a-warning-about-strapping-pins
+#https://randomnerdtutorials.com/esp32-pinout-reference-gpios/
+#Do GRIO re-pin (GPIO 5.  GPIO 4 looks ok)
+binary_sensor:
+  - platform: gpio
+    pin: 
+        number: GPIO18
+        inverted: true
+        mode:
+            input: true
+            pullup: true
+    name: "UPS Battery In Use"
+    device_class: window
+    filters:
+      - delayed_on: 10ms
+      - delayed_off: 10ms
+    id: UPSInUse
+    on_press:
+      then:
+        lambda: !lambda |-
+           ESP_LOGI("main", "UPS Red Led is On"); 
+           id(TurnOnOffUPS).turn_on();
+           id(TurnOnOffUPSButton).turn_off();
+
+    on_release:
+      then:
+        lambda: !lambda |-
+          ESP_LOGI("main", "UPS Red Led is OFF");
+          id(TurnOnOffUPS).turn_off();         
+          id(TurnOnOffUPSButton).turn_off();         
+      
+switch:
+  - platform: gpio
+    pin:
+      number: GPIO21
+#      inverted: true
+    id: TurnOnOffUPSButton
+    restore_mode: ALWAYS_OFF
+    name: "Internal Turn Off On button"
+    internal: true
+    
+  - platform: gpio
+    pin:
+      number: GPIO19
+#      inverted: true
+    id: ChargeRelay
+    name: "Charge relay"
+    
+  - platform: template
+    name: "TurnOnOff UPS"
+    lambda: |-
+      if (id(UPSInUse).state) {
+        return true;
+      } else {
+        return false;
+      }
+    id: TurnOnOffUPS
+    #JustStarted
+    turn_on_action:
+      lambda: !lambda |-
+        ESP_LOGI("main", "id: TurnOnOffUPS. turn_off_action");
+        if( id(JustStarted) == 1)
+        {
+          ESP_LOGI("main", "Just started. do nothing with TurnOnOffUPSButton. turn_on_action");
+          id(JustStarted) = 0;
+        }
+        else {
+          id(TurnOnOffUPSButton).turn_on();
+        }
+      # switch.turn_on: TurnOnOffUPSButton
+    turn_off_action:
+      #- switch.turn_on: TurnOnOffUPSButton
+      lambda: !lambda |-
+        ESP_LOGI("main", "id: TurnOnOffUPS. turn_off_action");
+        if( id(JustStarted) == 1)
+        {
+          ESP_LOGI("main", "Just started. do nothing with TurnOnOffUPSButton. turn_off_action");
+          id(JustStarted) = 0;
+        }
+        else {
+          id(TurnOnOffUPSButton).turn_on();
+        }
+    
+
+interval:
+  - interval: 3sec
+    then:
+      lambda: !lambda |-
+        if( id(UPSInUse).state == true)
+        {
+            if(id(WindingsTemp).state >= 40 || id(PowerWatt).state >= 150)
+            {
+              ESP_LOGI("main", "Set RPM - RPM_MadMax");
+              id(UPSFan).turn_on().perform();
+              id(UPSFan).make_call().set_speed( id(RPM_MadMax).state ).perform();
+              
+              id(AirflowInOutFan).turn_on().perform();
+              id(AirflowInOutFan).make_call().set_speed( id(RPM_MadMax_out_fan).state ).perform();
+            }
+            else if (id(WindingsTemp).state >= 35 || id(PowerWatt).state >= 100)
+            {
+              ESP_LOGI("main", "Set RPM - RPM_Max");
+              id(UPSFan).turn_on().perform();
+              id(UPSFan).make_call().set_speed( id(RPM_Max).state ).perform();
+              
+              id(AirflowInOutFan).turn_on().perform();
+              id(AirflowInOutFan).make_call().set_speed( id(RPM_Max_out_fan).state ).perform();
+            }
+            
+            if(id(WindingsTemp).state <= 34 && id(PowerWatt).state >= 50 && id(PowerWatt).state <= 99 )
+            {
+              ESP_LOGI("main", "Set RPM - RPM_Mid");
+              id(UPSFan).turn_on().perform();
+              id(UPSFan).make_call().set_speed( id(RPM_Mid).state ).perform();
+              
+              id(AirflowInOutFan).turn_on().perform();
+              id(AirflowInOutFan).make_call().set_speed( id(RPM_Mid_out_fan).state ).perform();
+            }
+            if(id(WindingsTemp).state <= 34 && id(PowerWatt).state >= 1 && id(PowerWatt).state <= 50 )
+            {
+              ESP_LOGI("main", "Set RPM - RPM_Min");
+              id(UPSFan).turn_on().perform();
+              id(UPSFan).make_call().set_speed( id(RPM_Min).state ).perform();
+              
+              id(AirflowInOutFan).turn_on().perform();
+              id(AirflowInOutFan).make_call().set_speed( id(RPM_Min_out_fan).state ).perform();
+            }
+            
+            if(id(WindingsTemp).state >= id(ShutDownTemp).state )
+            {
+              ESP_LOGI("main", "Temperature is too high. Lets turn off UPS.");
+              id(TurnOnOffUPS).turn_off();
+            }
+        }
+        
+        if(id(ChargeRelay).state == true && id(PowerWatt).state <= -30)
+        {
+          id(UPSFan).turn_on().perform();
+          id(UPSFan).make_call().set_speed( id(ChargeInFan).state ).perform();
+          
+          id(AirflowInOutFan).turn_on().perform();
+          id(AirflowInOutFan).make_call().set_speed( id(ChargeOutFan).state ).perform();
+        
+        }
+        
+        
+        if( id(ChargeRelay).state == false && id(UPSInUse).state == false || id(UPSInUse).state == false && id(PowerWatt).state <= 20 && id(PowerWatt).state >= -3)
+        {
+          if( id(UPSFan).state == true)
+          {
+            id(UPSFan).turn_off().perform();
+          }
+          if( id(AirflowInOutFan).state == true)
+          {
+            id(AirflowInOutFan).turn_off().perform();
+          }
+        }
+
+  - interval: 10sec
+    then:
+      lambda: !lambda |-
+        ESP_LOGI("main", "Value of my sensor: %f", id(MinCellVolt).state);
+        ESP_LOGI("main", "Value of Start charge if SoC lower: %f and BMS SoC is: %f", id(StartChargeStateOfCharge).state, id(SoC).state);
+        if(id(SoC).state <= id(StartChargeStateOfCharge).state)
+        { // Add and check Auto charge switch
+          ESP_LOGI("main", "Time To charge! Turning on relay...");
+          //read more https://esphome.io/components/switch/
+          //Time to auto charge, but lets check hysteresis first.
+          if(LastChargeTime == 0)
+          {
+              //first charge, init timer. 
+            time_t tmp = 0;
+            time( &tmp );
+            id(LastChargeTime) = tmp;
+            
+            ESP_LOGI("main", "lets charge.in first time");
+            id(ChargeRelay).turn_on();
+          }
+          else
+          {
+            time_t timenow = 0;
+            time(&timenow);
+            int diff = timenow - id(LastChargeTime);
+            
+            if( diff >= id(ChargeHysteresis).state )
+            {
+                ESP_LOGI("main", "lets charge one more time and refresh timer");
+                id(ChargeRelay).turn_on();
+
+                time_t tmp = 0;
+                time( &tmp );
+                id(LastChargeTime) = tmp;
+            }
+            else
+            {
+                ESP_LOGI("main", "charge decline - Hysteresis");
+            }
+          }
+          
+          
+          
+        } else { ESP_LOGI("main", "No need to auto charge"); }
+        
+        if ( id(ChargeRelay).state) // move to 1-3 sec interval
+        {
+            ESP_LOGI("main", "Ok, charging...");
+            if( id(SoC).state >= id(StopChargeStateOfCharge).state )
+            {
+                ESP_LOGI("main", "Time To STOP charging. SoC is: %f and Stop charge value is %f",id(SoC).state, id(StopChargeStateOfCharge).state );
+                id(ChargeRelay).turn_off();
+                
+                time_t tmp = 0;
+                time( &tmp );
+                id(LastChargeTime) = tmp;
+            }
+            if( id(MaxCellVolt).state  >= id(StopChargeVoltage).state  )
+            {
+                ESP_LOGI("main", "Time To STOP charging Triggered by Max Cell Voltage %f and Stop voltage value is %f", id(MaxCellVolt).state, id(StopChargeVoltage).state );
+                id(ChargeRelay).turn_off();
+                
+                time_t tmp = 0;
+                time( &tmp );
+                id(LastChargeTime) = tmp;
+            }
+        }
+        
+        if( id(TurnOffVoltage).state >= id(MinCellVolt).state )
+        {
+          ESP_LOGI("main", "Time To cutoff load! Triggered by TurnOffVoltage %f and MinCellVolt %f", id(TurnOffVoltage).state, id(MinCellVolt).state );
+          
+          if( id(TurnOnOffUPS).state)
+          {
+            ESP_LOGI("main", "Looks Like UPS is On. Lets turn in off");
+            id(TurnOnOffUPS).turn_off(); 
+          }
+          else { ESP_LOGI("main", "Low voltage, but UPS already off"); }
+        }
+
+###___________________________________
+### ANT Example:
+
+uart:
+  - id: uart_0
+    baud_rate: 19200
+    rx_buffer_size: 384
+    tx_pin: ${tx_pin}
+    rx_pin: ${rx_pin}
+
+ant_bms:
+  - id: bms0
+    uart_id: uart_0
+    update_interval: 10s
+    rx_timeout: ${rx_timeout}
+    supports_new_commands: true
+    password: "${password}"
+
+
+sensor:
+  - platform: ant_bms
+    ant_bms_id: bms0
+    soc:
+      name: "${name} soc"
+      id: SoC
+    capacity_remaining:
+      name: "${name} capacity remaining"
+    min_cell_voltage:
+      name: "${name} min cell voltage"
+      id: MinCellVolt
+    max_cell_voltage:
+      name: "${name} max cell voltage"
+      id: MaxCellVolt
+    min_voltage_cell:
+      name: "${name} min voltage cell"
+    max_voltage_cell:
+      name: "${name} max voltage cell"
+    power:
+      name: "${name} power"
+      id: PowerWatt
+    current:
+      name: "${name} current"
+    total_voltage:
+      name: "${name} total voltage"
+      
+      
+  - platform: dallas_temp
+    #address: 0x1234567812345628
+    name: temperature
+    id: WindingsTemp
+    update_interval: 15s      
